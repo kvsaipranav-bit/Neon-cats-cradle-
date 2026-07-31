@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Neon Cat's Cradle — Hand Tracked</title>
+
+<!-- p5.js -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+
+<!-- MediaPipe Hands -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #05060a;
+    overflow: hidden;
+    width: 100%;
+    height: 100%;
+    font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  #app {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  /* The video IS the visible camera feed now — displayed natively by
+     the browser (mirrored via CSS) instead of being manually drawn
+     onto the canvas frame-by-frame, which was unreliable across
+     browsers. The canvas sits on top, fully transparent, and only
+     draws the neon hand-tracking overlay. */
+  #input_video {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    object-fit: cover;
+    transform: scaleX(-1); /* mirror, like a mirror */
+    z-index: 0;
+    background: #05060a;
+  }
+
+  canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    background: transparent;
+  }
+
+  #overlay-ui {
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    z-index: 10;
+    color: #d8faff;
+    background: rgba(10, 12, 20, 0.55);
+    border: 1px solid rgba(0, 255, 255, 0.25);
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 13px;
+    line-height: 1.5;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 0 20px rgba(0, 255, 255, 0.08);
+    max-width: 280px;
+  }
+
+  #overlay-ui h1 {
+    font-size: 14px;
+    margin: 0 0 4px 0;
+    letter-spacing: 1px;
+    background: linear-gradient(90deg, #00fff7, #ff00e6, #fff700);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    text-transform: uppercase;
+  }
+
+  #status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 6px;
+    background: #ff3860;
+    box-shadow: 0 0 8px #ff3860;
+    transition: all 0.3s ease;
+  }
+
+  #status-dot.live {
+    background: #00ffb3;
+    box-shadow: 0 0 10px #00ffb3;
+  }
+
+  #loading-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: #05060a;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: #7df9ff;
+    text-align: center;
+    padding: 20px;
+  }
+
+  #loading-screen h2 {
+    background: linear-gradient(90deg, #00fff7, #ff00e6, #fff700);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    letter-spacing: 2px;
+    font-size: 22px;
+  }
+
+  #loading-screen p {
+    color: #8899aa;
+    font-size: 13px;
+    max-width: 360px;
+  }
+
+  #enable-btn {
+    margin-top: 18px;
+    padding: 12px 26px;
+    border-radius: 30px;
+    border: 1px solid rgba(0,255,255,0.4);
+    background: linear-gradient(90deg, rgba(0,255,247,0.15), rgba(255,0,230,0.15));
+    color: #eafcff;
+    font-size: 14px;
+    cursor: pointer;
+    letter-spacing: 0.5px;
+    transition: all 0.2s ease;
+  }
+  #enable-btn:hover {
+    box-shadow: 0 0 20px rgba(0,255,255,0.35);
+    transform: translateY(-1px);
+  }
+
+  #error-box {
+    color: #ff6b81;
+    margin-top: 14px;
+    font-size: 12px;
+    max-width: 360px;
+    display: none;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <video id="input_video" playsinline autoplay muted></video>
+
+  <div id="loading-screen">
+    <h2>NEON CAT'S CRADLE</h2>
+    <p>Hand-tracked string art. This runs entirely in your browser using MediaPipe + p5.js — nothing is uploaded anywhere. Grant camera access to begin, then bring both hands into frame.</p>
+    <button id="enable-btn">Enable Camera</button>
+    <div id="error-box"></div>
+  </div>
+
+  <div id="overlay-ui" style="display:none;">
+    <h1>Neon Cat's Cradle</h1>
+    <div><span id="status-dot"></span><span id="status-text">Waiting for hands…</span></div>
+    <div id="hand-count" style="margin-top:2px; color:#9fd8ff;">Hands detected: 0</div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   NEON CAT'S CRADLE
+   MediaPipe Hands + p5.js
+   - Tracks both hands
+   - Draws glowing landmark dots
+   - Connects fingertips of left hand to fingertips of right hand
+     with elastic, color/thickness-reactive "strings"
+   - Dark, futuristic, neon aesthetic
+   ============================================================ */
+
+let handsResults = null;
+let camera = null;
+let videoElement = null;
+let cameraReady = false;
+
+// Smoothed landmark storage: { left: [ {x,y}, ...21 ], right: [ ... ] }
+let smoothedHands = { Left: null, Right: null };
+const SMOOTHING = 0.35; // lower = smoother/slower, higher = snappier
+
+// Fingertip landmark indices in MediaPipe Hands topology
+const FINGERTIPS = [4, 8, 12, 16, 20]; // thumb, index, middle, ring, pinky
+const FINGER_NAMES = ["thumb", "index", "middle", "ring", "pinky"];
+
+// particle bursts on pinch/proximity events (subtle flourish, optional)
+let particles = [];
+
+function setup() {
+  const cnv = createCanvas(windowWidth, windowHeight);
+  cnv.parent("app");
+  colorMode(RGB, 255, 255, 255, 255);
+  noStroke();
+  clear(); // transparent canvas — the video element behind it is the visible feed
+
+  videoElement = document.getElementById("input_video");
+
+  document.getElementById("enable-btn").addEventListener("click", initCamera);
+}
+
+function windowResized() {
+  resizeCanvas(windowWidth, windowHeight);
+}
+
+function initCamera() {
+  const errorBox = document.getElementById("error-box");
+  errorBox.style.display = "none";
+
+  const hands = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+  });
+
+  hands.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.6,
+  });
+
+  hands.onResults(onResults);
+
+  camera = new Camera(videoElement, {
+    onFrame: async () => {
+      try {
+        await hands.send({ image: videoElement });
+      } catch (e) {
+        // swallow transient frame errors
+      }
+    },
+    width: 1280,
+    height: 720,
+  });
+
+  camera
+    .start()
+    .then(() => {
+      cameraReady = true;
+      document.getElementById("loading-screen").style.display = "none";
+      document.getElementById("overlay-ui").style.display = "block";
+    })
+    .catch((err) => {
+      errorBox.style.display = "block";
+      errorBox.innerText =
+        "Camera access failed: " +
+        (err && err.message ? err.message : err) +
+        ". Please allow camera permissions and reload the page.";
+    });
+}
+
+function onResults(results) {
+  handsResults = results;
+
+  const statusDot = document.getElementById("status-dot");
+  const statusText = document.getElementById("status-text");
+  const handCount = document.getElementById("hand-count");
+
+  const n = results.multiHandLandmarks ? results.multiHandLandmarks.length : 0;
+  handCount.innerText = "Hands detected: " + n;
+
+  if (n >= 2) {
+    statusDot.classList.add("live");
+    statusText.innerText = "Cradle active — strings connected";
+  } else if (n === 1) {
+    statusDot.classList.remove("live");
+    statusText.innerText = "One hand found — show the other";
+  } else {
+    statusDot.classList.remove("live");
+    statusText.innerText = "Waiting for hands…";
+  }
+}
+
+function draw() {
+  clear(); // fully transparent — real camera feed shows through from behind
+
+  if (!cameraReady || !handsResults) {
+    return;
+  }
+
+  // Subtle dark tint over the whole frame so neon elements pop against
+  // the live video without fully hiding it.
+  noStroke();
+  fill(4, 6, 12, 90);
+  rect(0, 0, width, height);
+
+  // Update smoothed hand landmark sets keyed by handedness label
+  updateSmoothedHands();
+
+  // Draw connective "strings" first (so dots render on top)
+  drawCradleStrings();
+
+  // Draw glowing landmark dots + skeleton for each hand
+  for (const label of ["Left", "Right"]) {
+    if (smoothedHands[label]) {
+      drawHandSkeleton(smoothedHands[label], label);
+    }
+  }
+
+  // Particles (subtle glow bursts)
+  updateAndDrawParticles();
+
+  // Vignette for futuristic depth
+  drawVignette();
+}
+
+// MediaPipe gives normalized coords (0..1) in the ORIGINAL (unmirrored) video.
+// We mirror the video feed on screen, so we must mirror x for landmarks too.
+function toScreen(lm) {
+  const mx = (1 - lm.x) * width;
+  const my = lm.y * height;
+  return { x: mx, y: my, z: lm.z };
+}
+
+function updateSmoothedHands() {
+  const newHands = { Left: null, Right: null };
+
+  if (handsResults.multiHandLandmarks && handsResults.multiHandedness) {
+    for (let i = 0; i < handsResults.multiHandLandmarks.length; i++) {
+      const raw = handsResults.multiHandLandmarks[i];
+      // MediaPipe's handedness is from the camera's perspective (pre-mirror).
+      // Since we mirror the display, flip the label so it matches what the
+      // user visually sees as their left/right hand.
+      const rawLabel = handsResults.multiHandedness[i].label; // "Left" or "Right"
+      const displayLabel = rawLabel === "Left" ? "Right" : "Left";
+
+      const screenPts = raw.map(toScreen);
+      newHands[displayLabel] = screenPts;
+    }
+  }
+
+  for (const label of ["Left", "Right"]) {
+    if (newHands[label]) {
+      if (!smoothedHands[label]) {
+        smoothedHands[label] = newHands[label].map((p) => ({ ...p }));
+      } else {
+        for (let i = 0; i < newHands[label].length; i++) {
+          smoothedHands[label][i].x = lerp(
+            smoothedHands[label][i].x,
+            newHands[label][i].x,
+            SMOOTHING
+          );
+          smoothedHands[label][i].y = lerp(
+            smoothedHands[label][i].y,
+            newHands[label][i].y,
+            SMOOTHING
+          );
+        }
+      }
+    } else {
+      // hand lost — fade it out by nulling after a grace period could be added;
+      // for simplicity, drop immediately to avoid stale ghost strings
+      smoothedHands[label] = null;
+    }
+  }
+}
+
+// Hand skeleton connections (simplified, per finger chains)
+const HAND_CONNECTIONS = [
+  [0, 1], [1, 2], [2, 3], [3, 4],          // thumb
+  [0, 5], [5, 6], [6, 7], [7, 8],          // index
+  [0, 9], [9, 10], [10, 11], [11, 12],     // middle
+  [0, 13], [13, 14], [14, 15], [15, 16],   // ring
+  [0, 17], [17, 18], [18, 19], [19, 20],   // pinky
+  [5, 9], [9, 13], [13, 17],               // palm
+];
+
+function drawHandSkeleton(pts, label) {
+  const baseHue = label === "Left" ? [0, 255, 247] : [255, 0, 230]; // cyan vs magenta
+
+  // skeleton lines (thin, glowing)
+  push();
+  strokeWeight(1.5);
+  for (const [a, b] of HAND_CONNECTIONS) {
+    const p1 = pts[a];
+    const p2 = pts[b];
+    drawGlowLine(p1.x, p1.y, p2.x, p2.y, color(baseHue[0], baseHue[1], baseHue[2], 160), 1.5, 6);
+  }
+  pop();
+
+  // joints as glowing dots; fingertips are bigger & brighter
+  for (let i = 0; i < pts.length; i++) {
+    const isTip = FINGERTIPS.includes(i);
+    const p = pts[i];
+    const size = isTip ? 12 : 6;
+    const c = isTip ? color(255, 247, 0) : color(baseHue[0], baseHue[1], baseHue[2]);
+    drawGlowDot(p.x, p.y, size, c, isTip ? 18 : 10);
+  }
+}
+
+// Connect fingertip[i] of left hand to fingertip[i] of right hand
+function drawCradleStrings() {
+  const left = smoothedHands.Left;
+  const right = smoothedHands.Right;
+  if (!left || !right) return;
+
+  for (let i = 0; i < FINGERTIPS.length; i++) {
+    const lp = left[FINGERTIPS[i]];
+    const rp = right[FINGERTIPS[i]];
+
+    const d = dist(lp.x, lp.y, rp.x, rp.y);
+    const maxD = width * 0.9;
+    const t = constrain(d / maxD, 0, 1);
+
+    // thickness: closer = thicker "slack" string, farther = thinner "taut" string
+    const thickness = map(t, 0, 1, 7, 1.5);
+
+    // color gradient across cyan -> magenta -> yellow based on distance/finger
+    const gradT = (t + i / FINGERTIPS.length) % 1;
+    const strCol = gradientColor(gradT);
+
+    // elastic sag: string bows based on a sine wave + slight time-based wobble
+    drawElasticString(lp, rp, thickness, strCol, i);
+
+    // occasional particle spark when fingertips get very close
+    if (d < 40 && frameCount % 6 === 0) {
+      spawnParticles(lerp(lp.x, rp.x, 0.5), lerp(lp.y, rp.y, 0.5), strCol);
+    }
+  }
+}
+
+function gradientColor(t) {
+  // cyan (0,255,247) -> magenta (255,0,230) -> yellow (255,247,0) -> back to cyan
+  const stops = [
+    [0, 255, 247],
+    [255, 0, 230],
+    [255, 247, 0],
+    [0, 255, 247],
+  ];
+  const segT = t * (stops.length - 1);
+  const idx = floor(segT);
+  const localT = segT - idx;
+  const c1 = stops[idx];
+  const c2 = stops[min(idx + 1, stops.length - 1)];
+  const r = lerp(c1[0], c2[0], localT);
+  const g = lerp(c1[1], c2[1], localT);
+  const b = lerp(c1[2], c2[2], localT);
+  return color(r, g, b);
+}
+
+function drawElasticString(p1, p2, thickness, col, seedOffset) {
+  const segments = 24;
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const length = sqrt(dx * dx + dy * dy);
+
+  // perpendicular direction for bow/sag
+  const nx = -dy / (length || 1);
+  const ny = dx / (length || 1);
+
+  // sag amount scales inversely with tautness so strings look elastic
+  const sagBase = map(constrain(length, 0, width), 0, width, 60, 10);
+  const wobble = sin(frameCount * 0.05 + seedOffset * 2.1) * 8;
+  const sag = sagBase + wobble;
+
+  push();
+  noFill();
+  strokeCap(ROUND);
+  strokeJoin(ROUND);
+
+  // outer glow passes
+  for (let g = 3; g >= 1; g--) {
+    const glowAlpha = [22, 45, 90][3 - g];
+    const glowWeight = thickness + g * 5;
+    stroke(red(col), green(col), blue(col), glowAlpha);
+    strokeWeight(glowWeight);
+    beginShape();
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const bow = sin(t * PI) * sag;
+      const x = lerp(p1.x, p2.x, t) + nx * bow;
+      const y = lerp(p1.y, p2.y, t) + ny * bow;
+      curveVertex(x, y);
+    }
+    endShape();
+  }
+
+  // core bright string
+  stroke(red(col), green(col), blue(col), 255);
+  strokeWeight(thickness);
+  beginShape();
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const bow = sin(t * PI) * sag;
+    const x = lerp(p1.x, p2.x, t) + nx * bow;
+    const y = lerp(p1.y, p2.y, t) + ny * bow;
+    curveVertex(x, y);
+  }
+  endShape();
+  pop();
+}
+
+function drawGlowLine(x1, y1, x2, y2, col, weight, glow) {
+  push();
+  strokeCap(ROUND);
+  stroke(red(col), green(col), blue(col), 40);
+  strokeWeight(weight + glow);
+  line(x1, y1, x2, y2);
+  stroke(red(col), green(col), blue(col), 200);
+  strokeWeight(weight);
+  line(x1, y1, x2, y2);
+  pop();
+}
+
+function drawGlowDot(x, y, size, col, glow) {
+  push();
+  noStroke();
+  fill(red(col), green(col), blue(col), 40);
+  circle(x, y, size + glow);
+  fill(red(col), green(col), blue(col), 90);
+  circle(x, y, size + glow * 0.5);
+  fill(255, 255, 255, 230);
+  circle(x, y, size * 0.55);
+  fill(red(col), green(col), blue(col), 255);
+  circle(x, y, size);
+  pop();
+}
+
+function spawnParticles(x, y, col) {
+  for (let i = 0; i < 6; i++) {
+    particles.push({
+      x, y,
+      vx: random(-2, 2),
+      vy: random(-2, 2),
+      life: 255,
+      col,
+      size: random(2, 5),
+    });
+  }
+  if (particles.length > 400) {
+    particles.splice(0, particles.length - 400);
+  }
+}
+
+function updateAndDrawParticles() {
+  push();
+  noStroke();
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life -= 8;
+    if (p.life <= 0) {
+      particles.splice(i, 1);
+      continue;
+    }
+    fill(red(p.col), green(p.col), blue(p.col), p.life);
+    circle(p.x, p.y, p.size);
+  }
+  pop();
+}
+
+function drawVignette() {
+  push();
+  noFill();
+  for (let i = 0; i < 40; i++) {
+    const alpha = map(i, 0, 40, 0, 5);
+    stroke(0, 0, 0, alpha);
+    strokeWeight(i);
+    rect(i / 2, i / 2, width - i, height - i);
+  }
+  pop();
+}
+</script>
+</body>
+</html>
